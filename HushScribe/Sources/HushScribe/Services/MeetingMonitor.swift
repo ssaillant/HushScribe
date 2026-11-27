@@ -27,7 +27,64 @@ final class MeetingMonitor {
         "com.loom.desktop":           "Loom",
     ]
 
-    /// True when a watched app is running AND the mic is actively in use.
+    // local-meeting-ai: a capture used to start whenever a watched app was merely open and ANY
+    // app used the microphone, so dictating with Slack open started one. It now starts only
+    // when a call app or a web browser is itself using the microphone, which is what a call is.
+
+    /// Apps whose use of the microphone means a call (matched by bundle-ID prefix, so helper
+    /// processes count too).
+    static let callAppPrefixes: [String] = [
+        "us.zoom.xos", "com.microsoft.teams", "com.cisco.webexmeetingsapp", "Cisco-Systems.Spark",
+        "com.tinyspeck.slackmacgap", "com.hnc.Discord", "com.discord", "com.google.meet",
+        "com.apple.FaceTime", "com.apple.avconferenced", "com.apple.TelephonyUtilities",
+        "net.whatsapp.WhatsApp", "org.whispersystems.signal-desktop", "ru.keepcoder.Telegram",
+        "com.skype.skype", "com.loom.desktop",
+    ]
+    /// Web browsers: a meeting in a browser tab (Google Meet, Teams, Zoom on the web).
+    static let browserPrefixes: [String] = [
+        "com.google.Chrome", "com.apple.Safari", "com.apple.WebKit.GPU", "company.thebrowser.Browser",
+        "company.thebrowser.dia", "com.microsoft.edgemac", "org.mozilla.firefox", "com.brave.Browser",
+        "com.operasoftware.Opera", "com.vivaldi.Vivaldi",
+    ]
+
+    /// The bundle ID of a call app or browser that is using the microphone right now, if any.
+    /// Dictation tools, voice assistants and this app itself are not on the lists, so they
+    /// never count.
+    static func callProcessUsingMic() -> String? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr, size > 0 else { return nil }
+        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &ids) == noErr else { return nil }
+        for id in ids {
+            var running: UInt32 = 0
+            var rsize = UInt32(MemoryLayout<UInt32>.size)
+            var raddr = AudioObjectPropertyAddress(
+                mSelector: kAudioProcessPropertyIsRunningInput,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            guard AudioObjectGetPropertyData(id, &raddr, 0, nil, &rsize, &running) == noErr, running != 0 else { continue }
+            var cf: Unmanaged<CFString>?
+            var bsize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            var baddr = AudioObjectPropertyAddress(
+                mSelector: kAudioProcessPropertyBundleID,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            guard AudioObjectGetPropertyData(id, &baddr, 0, nil, &bsize, &cf) == noErr,
+                  let bundle = cf?.takeRetainedValue() as String?, !bundle.isEmpty else { continue }
+            if (callAppPrefixes + browserPrefixes).contains(where: { bundle.hasPrefix($0) }) { return bundle }
+        }
+        return nil
+    }
+
+    /// True when a call app or a browser is using the microphone.
     private(set) var isMeetingActive = false
 
     private weak var settings: AppSettings?
@@ -42,6 +99,7 @@ final class MeetingMonitor {
     private var watchedAppRunning = false
     private var micActive = false
     private var micDeviceID: AudioDeviceID = 0
+    private var micUser: String?            // the call app or browser that last held the microphone
 
     // Tasks
     private var pollingTask: Task<Void, Never>?
@@ -60,7 +118,7 @@ final class MeetingMonitor {
 
         watchedAppRunning = Self.anyWatchedAppRunning()
         micDeviceID = Self.defaultInputDeviceID()
-        micActive = micDeviceID != 0 && Self.queryMicRunning(micDeviceID)
+        micActive = Self.callProcessUsingMic() != nil
 
         installAppObservers()
         startPolling()
@@ -84,7 +142,9 @@ final class MeetingMonitor {
         let deviceID = Self.defaultInputDeviceID()
         if deviceID != micDeviceID { micDeviceID = deviceID }
 
-        let nowActive = deviceID != 0 && Self.queryMicRunning(deviceID)
+        let user = Self.callProcessUsingMic()
+        let nowActive = user != nil
+        if let user { micUser = user }
         guard nowActive != micActive else { return }
         micActive = nowActive
         updateMeetingActive()
@@ -131,8 +191,7 @@ final class MeetingMonitor {
         guard let bundleID, Self.watchedApps[bundleID] != nil else { return }
         watchedAppRunning = Self.anyWatchedAppRunning()
         updateMeetingActive()
-        startTask?.cancel()
-        if bundleID == triggerBundleID { considerStopping() }
+        if let trigger = triggerBundleID, trigger.hasPrefix(bundleID) { considerStopping() }
     }
 
     // MARK: - Start / stop logic
@@ -140,22 +199,22 @@ final class MeetingMonitor {
     private func considerStarting() {
         guard let settings, let recordingState,
               settings.autoMeetingDetect,
-              watchedAppRunning, micActive,
+              micActive,
               !recordingState.isRecording else { return }
 
-        let delaySecs = settings.meetingDetectDelaySecs
+        // The microphone must stay in use by the call for a few seconds: a quick permission
+        // check or a voice search in a browser tab is not a meeting.
+        let delaySecs = max(8, settings.meetingDetectDelaySecs)
         startTask?.cancel()
         startTask = Task {
             if delaySecs > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(delaySecs) * 1_000_000_000)
                 guard !Task.isCancelled else { return }
                 // Re-check after delay — both signals must still be true.
-                guard self.watchedAppRunning, self.micActive,
+                guard self.micActive, Self.callProcessUsingMic() != nil,
                       !(self.recordingState?.isRecording ?? true) else { return }
             }
-            self.triggerBundleID = NSWorkspace.shared.runningApplications
-                .first(where: { Self.watchedApps[$0.bundleIdentifier ?? ""] != nil })?
-                .bundleIdentifier
+            self.triggerBundleID = self.micUser
             NotificationCenter.default.post(name: .hushscribeStartCallCapture, object: nil)
         }
     }
@@ -176,7 +235,7 @@ final class MeetingMonitor {
     }
 
     private func updateMeetingActive() {
-        isMeetingActive = watchedAppRunning && micActive
+        isMeetingActive = micActive
     }
 
     // MARK: - CoreAudio helpers
