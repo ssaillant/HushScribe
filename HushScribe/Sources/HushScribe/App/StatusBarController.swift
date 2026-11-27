@@ -76,6 +76,17 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             }
         }
 
+        // local-meeting-ai: hand the recorder to the Meeting Notes window.
+        MeetingNotesGlue.shared.configure(recordingState: recordingState, engine: transcriptionEngine, store: transcriptStore) { [weak self] in
+            self?.openSettingsAction?()
+            NSApp.activate(ignoringOtherApps: true)
+        }
+
+        // `open -a HushScribe --args --open-notes` goes straight to the Meeting Notes window.
+        if CommandLine.arguments.contains("--open-notes") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { MeetingNotesGlue.shared.show() }
+        }
+
         observeIcon()
         observeMode()
     }
@@ -179,6 +190,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func statusButtonClicked() {
         guard onboardingComplete else { return }
+        // local-meeting-ai: the menu-bar icon opens the Meeting Notes window, which has the
+        // recording controls on its Home page. Option-click shows the original recorder panel
+        // (level meters, mute, live transcript).
+        if NSApp.currentEvent?.modifierFlags.contains(.option) != true {
+            popover?.performClose(nil)
+            MeetingNotesGlue.shared.show()
+            return
+        }
         guard let button = statusItem?.button else { return }
         if let popover, popover.isShown {
             popover.performClose(nil)
@@ -246,15 +265,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             menu.addItem(makeItem("Start Voice Memo", action: #selector(startVoiceMemo)))
         } else {
             if recordingState.isPaused {
-                menu.addItem(makeItem("Resume Recording", action: #selector(resumeRecording)))
+                menu.addItem(makeItem("Resume Capture", action: #selector(resumeRecording)))
             } else {
-                menu.addItem(makeItem("Pause Recording", action: #selector(pauseRecording)))
+                menu.addItem(makeItem("Pause Capture", action: #selector(pauseRecording)))
             }
-            menu.addItem(makeItem("Stop Recording", action: #selector(stopRecording)))
+            menu.addItem(makeItem("Stop Capture", action: #selector(stopRecording)))
         }
         menu.addItem(.separator())
 
-        let autoItem = makeItem("Auto-record meetings", action: #selector(toggleAutoMeetings))
+        let autoItem = makeItem("Auto-capture meetings", action: #selector(toggleAutoMeetings))
         autoItem.state = settings.autoMeetingDetect ? .on : .off
         menu.addItem(autoItem)
         if settings.autoMeetingDetect && meetingMonitor.isMeetingActive {
@@ -264,7 +283,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
-        menu.addItem(makeItem("Transcript Viewer…", action: #selector(openTranscriptViewer)))
+        menu.addItem(makeItem("HushScribe 2.0…", action: #selector(openTranscriptViewer)))
         menu.addItem(.separator())
 
         let settingsItem = makeItem("Settings...", action: #selector(openSettingsMenu))

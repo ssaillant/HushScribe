@@ -26,8 +26,8 @@ struct OnboardingView: View {
         ),
         (
             "waveform.badge.plus",
-            "Auto-Record Meetings",
-            "Enable \"Auto-record meetings\" from the menu bar. HushScribe watches for Zoom, Teams, Slack, and other conferencing apps — recording starts only when a call is actually in progress (mic active), and stops when the call ends. Note: browser-based meetings (e.g. Google Meet or Teams in a web browser) are not detected."
+            "Auto-Capture Meetings",
+            "Enable \"Auto-capture meetings\" from the menu bar. HushScribe watches for Zoom, Teams, Slack, and other conferencing apps — recording starts only when a call is actually in progress (mic active), and stops when the call ends. Note: browser-based meetings (e.g. Google Meet or Teams in a web browser) are not detected."
         ),
         (
             "sparkles",
@@ -106,7 +106,7 @@ struct OnboardingView: View {
 
                 if currentStep == 2 {
                     Spacer().frame(height: 16)
-                    Toggle("Enable auto-record meetings", isOn: $settings.autoMeetingDetect)
+                    Toggle("Enable auto-capture of meetings", isOn: $settings.autoMeetingDetect)
                         .font(.system(size: 13, weight: .medium))
                         .toggleStyle(.switch)
                         .frame(maxWidth: 260)
@@ -138,7 +138,7 @@ struct OnboardingView: View {
                         PermissionRow(
                             icon: "mic",
                             label: "Microphone",
-                            reason: "Captures your voice during recording sessions.",
+                            reason: "Captures your voice during capture sessions.",
                             granted: micGranted,
                             action: requestMic
                         )

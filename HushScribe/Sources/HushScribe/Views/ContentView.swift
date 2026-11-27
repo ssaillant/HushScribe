@@ -180,7 +180,8 @@ struct ContentView: View {
                 resumeFromMenu()
             }
             .onReceive(NotificationCenter.default.publisher(for: .hushscribeOpenSummarize)) { _ in
-                SummarizeView.openWindow(settings: settings, logger: transcriptLogger)
+                // local-meeting-ai: the Meeting Notes window replaces the built-in Transcript Viewer.
+                MeetingNotesGlue.shared.show()
             }
             .onReceive(NotificationCenter.default.publisher(for: .hushscribeShowOnboarding)) { _ in
                 showOnboarding = true
@@ -288,8 +289,8 @@ struct ContentView: View {
 
     private var windowToolbar: some View {
         HStack(spacing: 0) {
-            toolbarButton(icon: "doc.text.magnifyingglass", label: "Transcripts") {
-                SummarizeView.openWindow(settings: settings, logger: transcriptLogger)
+            toolbarButton(icon: "text.bubble", label: "Meeting Notes") {
+                MeetingNotesGlue.shared.show()
                 if settings.mainWindowMode == .attached {
                     NotificationCenter.default.post(name: .hushscribeClosePopover, object: nil)
                 }
@@ -534,7 +535,7 @@ struct ContentView: View {
                 .truncationMode(.middle)
             Spacer()
             Button("Show Transcript") {
-                SummarizeView.openWindow(for: url, settings: settings, logger: transcriptLogger)
+                MeetingNotesGlue.shared.show()
             }
             .font(.system(size: 11))
             .buttonStyle(.plain)

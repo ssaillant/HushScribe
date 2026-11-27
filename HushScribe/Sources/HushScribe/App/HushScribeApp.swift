@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import MeetingNotesKit
 
 @main
 struct HushScribeApp: App {
@@ -11,6 +12,12 @@ struct HushScribeApp: App {
     @State private var transcriptionEngine: TranscriptionEngine
 
     init() {
+        // local-meeting-ai: `HushScribe --login-item on|off` registers "start at login".
+        if let i = CommandLine.arguments.firstIndex(of: "--login-item"), CommandLine.arguments.count > i + 1 {
+            let err = MeetingNotesUI.setStartAtLogin(CommandLine.arguments[i + 1] == "on")
+            print(err ?? "ok", "- starts at login:", MeetingNotesUI.startsAtLogin)
+            exit(0)
+        }
         let s = AppSettings()
         let rs = RecordingState()
         let mm = MeetingMonitor()
@@ -79,6 +86,16 @@ private struct SettingsBridge: View {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let statusBarController = StatusBarController()
     private var windowObserver: Any?
+
+    /// local-meeting-ai: opening HushScribe again while it runs (Finder, Spotlight,
+    /// `open -a HushScribe`) brings up the Meeting Notes window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if UserDefaults.standard.bool(forKey: "hasCompletedOnboarding") {
+            MeetingNotesGlue.shared.show()
+            return false
+        }
+        return true
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // After first run, app lives in the menu bar — close the main window on launch.

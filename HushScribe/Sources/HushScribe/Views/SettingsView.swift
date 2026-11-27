@@ -13,7 +13,7 @@ struct SettingsView: View {
                 .tabItem { Label("Main", systemImage: "gearshape") }
                 .tag(0)
             RecordingSettingsTab(settings: settings)
-                .tabItem { Label("Recording", systemImage: "waveform") }
+                .tabItem { Label("Capture", systemImage: "waveform") }
                 .tag(1)
             MeetingDetectionSettingsTab(settings: settings)
                 .tabItem { Label("Meetings", systemImage: "person.2") }
@@ -116,7 +116,7 @@ private struct RecordingSettingsTab: View {
                     step: 30
                 )
                 .font(.system(size: 12))
-                Text("Session stops automatically after this much silence. During a recording, click the countdown below the waveform to reset the timer.")
+                Text("The capture stops by itself after this much silence. During a capture, click the countdown below the waveform to reset the timer.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -162,10 +162,10 @@ private struct MeetingDetectionSettingsTab: View {
 
     var body: some View {
         Form {
-            Section("Auto-Record") {
-                Toggle("Auto-record when meeting detected", isOn: $settings.autoMeetingDetect)
+            Section("Auto-Capture") {
+                Toggle("Start capturing by itself when a meeting is detected", isOn: $settings.autoMeetingDetect)
                     .font(.system(size: 12))
-                Text("Automatically starts a Call Capture session when Teams, Zoom, Slack, FaceTime, Webex, Discord, or Google Meet is detected. Recording stops after the app quits. Browser-based meetings (e.g. Google Meet or Teams in a web browser) are not supported.")
+                Text("A capture starts by itself when a call app (Zoom, Teams, FaceTime, Slack, Webex, Discord, WhatsApp, Signal and similar) or a web browser has been using the microphone for about 8 seconds, which is what happens in a call or a browser meeting. Dictation tools and other apps using the microphone do not start it, and an app that is merely open does not either. It stops shortly after that app lets go of the microphone. Two limits: a browser tab that uses the microphone for something other than a call will also start it, and a call you join without ever enabling your microphone is not detected. Nothing is ever saved as audio: speech is turned into text as it happens.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -179,7 +179,7 @@ private struct MeetingDetectionSettingsTab: View {
                 )
                 .font(.system(size: 12))
                 .disabled(!settings.autoMeetingDetect)
-                Text("Seconds to wait after the meeting app launches before recording starts.")
+                Text("Seconds to wait after a meeting is detected before the capture starts.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
 
@@ -191,7 +191,7 @@ private struct MeetingDetectionSettingsTab: View {
                 )
                 .font(.system(size: 12))
                 .disabled(!settings.autoMeetingDetect)
-                Text("Seconds to wait after the meeting ends before stopping recording. Gives time for any remaining audio to be captured.")
+                Text("Seconds to wait after the meeting ends before the capture stops, so the last words are transcribed.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -212,7 +212,7 @@ private struct ModelsSettingsTab: View {
         VStack(spacing: 0) {
             Picker("", selection: $modelSubTab) {
                 Text("Transcription").tag(0)
-                Text("AI Summaries").tag(1)
+                Text("Summaries, notes and analysis").tag(1)
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, 16)
@@ -220,9 +220,23 @@ private struct ModelsSettingsTab: View {
             .padding(.bottom, 4)
 
             if modelSubTab == 0 {
+                // local-meeting-ai
+                Text("Parakeet comes in two versions, English and multilingual. Choose between them with “Speech model” next to the record button in the HushScribe 2.0 window; each is downloaded the first time it is used.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 20).padding(.top, 6)
                 TranscriptionModelsSubTab(settings: settings, engine: engine)
             } else {
-                SummaryModelsSubTab(settings: settings, llmEngine: llmEngine)
+                // local-meeting-ai: the built-in summary models are not used by HushScribe 2.0.
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("HushScribe 2.0 writes the summary, notes and analysis with a local model through Ollama (Qwen by default). The older built-in summary options that used to be here are not used.")
+                        .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                    Text("Choose the model, the temperature for each tab and the length in Notes settings.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button("Open Notes settings…") { MeetingNotesGlue.shared.showNotesSettings() }
+                    Spacer()
+                }
+                .padding(20).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
