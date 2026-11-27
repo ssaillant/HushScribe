@@ -48,10 +48,12 @@ final class SystemAudioCapture: NSObject, @unchecked Sendable, SCStreamDelegate,
             filter = SCContentFilter(display: display, excludingWindows: [])
         }
 
-        // Set up audio buffer file for post-session diarization
-        let bufferURL = FileManager.default.temporaryDirectory.appendingPathComponent("hushscribe_sys_audio_\(UUID().uuidString).wav")
-        _bufferFilePath.withLock { $0 = bufferURL }
-        _audioFileWriter.withLock { $0 = nil } // will be created on first audio callback
+        // NO-AUDIO BUILD (local-meeting-ai patch): system audio is never written to
+        // disk. Upstream buffered it to a temp WAV for post-session diarization;
+        // with no buffer file, runPostSessionDiarization() returns nil and the
+        // transcript keeps its live labels.
+        _bufferFilePath.withLock { $0 = nil }
+        _audioFileWriter.withLock { $0 = nil }
 
         let config = SCStreamConfiguration()
         config.capturesAudio = true
@@ -139,15 +141,8 @@ final class SystemAudioCapture: NSObject, @unchecked Sendable, SCStreamDelegate,
             diagLog("[SYS-RAW] #\(count) frames=\(frameCount) sr=\(asbd.mSampleRate) ch=\(asbd.mChannelsPerFrame) rms=\(rms)")
         }
 
-        // Buffer audio to disk for post-session diarization
-        let sampleRate = asbd.mSampleRate
-        _audioFileWriter.withLock { writer in
-            if writer == nil, let bufferPath = self._bufferFilePath.withLock({ $0 }) {
-                let wavFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)!
-                writer = try? AVAudioFile(forWriting: bufferPath, settings: wavFormat.settings)
-            }
-            try? writer?.write(from: pcmBuffer)
-        }
+        // NO-AUDIO BUILD (local-meeting-ai patch): the upstream code wrote every
+        // buffer to a temp WAV here. Removed: audio stays in memory only.
 
         _ = _sysContinuation.withLock { $0?.yield(pcmBuffer) }
     }
