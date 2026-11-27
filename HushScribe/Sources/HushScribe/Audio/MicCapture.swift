@@ -22,6 +22,24 @@ final class MicCapture: @unchecked Sendable {
         return AsyncStream { continuation in
             errorHolder.value = nil
 
+            // local-meeting-ai: optional echo cancellation. With it on, macOS removes the Mac's own
+            // speaker output from the microphone signal, so a call or video played aloud is not
+            // transcribed a second time as the person at the microphone.
+            let wantEchoCancel = UserDefaults.standard.bool(forKey: "lmaCancelSpeakerEcho")
+            if wantEchoCancel != self.engine.inputNode.isVoiceProcessingEnabled {
+                do {
+                    try self.engine.inputNode.setVoiceProcessingEnabled(wantEchoCancel)
+                    diagLog("[MIC-VP] voice processing \(wantEchoCancel ? "on" : "off")")
+                } catch {
+                    diagLog("[MIC-VP-FAIL] \(error.localizedDescription)")
+                }
+            }
+            if wantEchoCancel, self.engine.inputNode.isVoiceProcessingEnabled {
+                // Do not turn other apps' sound down while recording.
+                self.engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration =
+                    AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+            }
+
             diagLog("[MIC-1] bufferStream called, deviceID=\(String(describing: deviceID))")
 
             // Set input device before accessing inputNode format
