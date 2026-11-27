@@ -1,6 +1,12 @@
 @preconcurrency import AVFoundation
 import CoreAudio
 import FluidAudio
+
+/// local-meeting-ai: the English-only recogniser (Parakeet v2) when it is chosen in the sidebar,
+/// otherwise the multilingual one (v3). Read when the models are loaded, so a change needs a restart.
+var parakeetVersion: AsrModelVersion {
+    UserDefaults.standard.bool(forKey: "lmaEnglishOnlySpeechModel") ? .v2 : .v3
+}
 import Observation
 import WhisperKit
 import os
@@ -88,6 +94,18 @@ final class TranscriptionEngine {
 
     /// Shared FluidAudio instances
     private var asrManager: AsrManager?
+    /// local-meeting-ai: which Parakeet is loaded (true = English-only), so a change of the
+    /// choice next to the record button takes effect on the next recording.
+    private var loadedEnglish: Bool?
+
+    private func refreshParakeetChoice() {
+        let english = UserDefaults.standard.bool(forKey: "lmaEnglishOnlySpeechModel")
+        if let loaded = loadedEnglish, loaded != english {
+            diagLog("[ENGINE] speech model choice changed; reloading the recogniser")
+            asrManager = nil
+        }
+        loadedEnglish = english
+    }
     private var micVadManager: VadManager?
     private var sysVadManager: VadManager?
 
@@ -111,8 +129,8 @@ final class TranscriptionEngine {
 
     init(transcriptStore: TranscriptStore) {
         self.transcriptStore = transcriptStore
-        let cacheDir = AsrModels.defaultCacheDirectory(for: .v3)
-        self.modelDownloadState = AsrModels.modelsExist(at: cacheDir, version: .v3) ? .ready : .needed
+        let cacheDir = AsrModels.defaultCacheDirectory(for: parakeetVersion)
+        self.modelDownloadState = AsrModels.modelsExist(at: cacheDir, version: parakeetVersion) ? .ready : .needed
     }
 
     /// Download and cache models without starting a recording session.
@@ -125,7 +143,7 @@ final class TranscriptionEngine {
         // Step 1: Download files to disk. This is the only step that determines
         // whether models are "downloaded" — in-memory loading is a separate concern.
         do {
-            try await AsrModels.download(version: .v3, progressHandler: { [weak self] progress in
+            try await AsrModels.download(version: parakeetVersion, progressHandler: { [weak self] progress in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     switch progress.phase {
@@ -153,7 +171,7 @@ final class TranscriptionEngine {
         // If this fails, files are already on disk — mark ready and let start() retry.
         diagLog("[ENGINE] models downloaded; loading into memory...")
         do {
-            let models = try await AsrModels.loadFromCache(version: .v3)
+            let models = try await AsrModels.loadFromCache(version: parakeetVersion)
             assetStatus = "Initializing ASR..."
             let asr = AsrManager(config: .default)
             try await asr.loadModels(models)
@@ -180,8 +198,8 @@ final class TranscriptionEngine {
     func isModelDownloaded(_ model: TranscriptionModel) -> Bool {
         switch model {
         case .parakeet:
-            let cacheDir = AsrModels.defaultCacheDirectory(for: .v3)
-            return AsrModels.modelsExist(at: cacheDir, version: .v3)
+            let cacheDir = AsrModels.defaultCacheDirectory(for: parakeetVersion)
+            return AsrModels.modelsExist(at: cacheDir, version: parakeetVersion)
         case .whisperBase, .whisperLargeV3:
             guard let modelID = model.whisperModelID else { return false }
             return FileManager.default.fileExists(atPath: Self.whisperCacheURL(for: modelID).path)
@@ -207,7 +225,7 @@ final class TranscriptionEngine {
         guard !isRunning else { return }
         switch model {
         case .parakeet:
-            let cacheDir = AsrModels.defaultCacheDirectory(for: .v3)
+            let cacheDir = AsrModels.defaultCacheDirectory(for: parakeetVersion)
             try? FileManager.default.removeItem(at: cacheDir)
             asrManager = nil
             micVadManager = nil
@@ -351,6 +369,7 @@ final class TranscriptionEngine {
         } else {
             // Parakeet path: preserve the original loading order — ASR first, then VAD.
             // VadManager depends on the FluidAudio model bundle being available.
+            refreshParakeetChoice()
             if asrManager == nil || micVadManager == nil || sysVadManager == nil {
                 guard modelDownloadState == .ready else {
                     lastError = "Models not downloaded. Please download the model first."
@@ -361,7 +380,7 @@ final class TranscriptionEngine {
                 assetStatus = "Loading models..."
                 diagLog("[ENGINE-1] loading FluidAudio ASR models from cache...")
                 do {
-                    let models = try await AsrModels.downloadAndLoad(version: .v3)
+                    let models = try await AsrModels.downloadAndLoad(version: parakeetVersion)
                     assetStatus = "Initializing ASR..."
                     let asr = AsrManager(config: .default)
                     try await asr.loadModels(models)
@@ -833,6 +852,7 @@ final class TranscriptionEngine {
             }
         } else {
             // Parakeet
+            refreshParakeetChoice()
             if asrManager == nil || micVadManager == nil {
                 guard modelDownloadState == .ready else {
                     lastError = "Models not downloaded."
@@ -840,7 +860,7 @@ final class TranscriptionEngine {
                 }
                 assetStatus = "Loading models..."
                 do {
-                    let models = try await AsrModels.downloadAndLoad(version: .v3)
+                    let models = try await AsrModels.downloadAndLoad(version: parakeetVersion)
                     let asr = AsrManager(config: .default)
                     try await asr.loadModels(models)
                     asrManager = asr

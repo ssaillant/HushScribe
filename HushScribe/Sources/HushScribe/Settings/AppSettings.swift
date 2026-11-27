@@ -42,7 +42,9 @@ enum TranscriptionModel: String, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .parakeet: return "Parakeet-TDT v3 (Multilingual)"
+        // local-meeting-ai: name the Parakeet version that is actually chosen on Home.
+        case .parakeet: return UserDefaults.standard.bool(forKey: "lmaEnglishOnlySpeechModel")
+            ? "Parakeet-TDT v2 (English)" : "Parakeet-TDT v3 (Multilingual)"
         case .whisperBase: return "Whisper Base"
         case .whisperLargeV3: return "Whisper Large v3"
         case .appleSpeech: return "Apple Speech"
@@ -64,7 +66,7 @@ enum TranscriptionModel: String, CaseIterable {
     var settingsDescription: String {
         switch self {
         case .parakeet:
-            return "Parakeet-TDT v3 via FluidAudio. 25 European languages, auto-detected. Runs on Apple Silicon ANE. Fastest option."
+            return "Parakeet-TDT via FluidAudio, in two versions chosen on Home in HushScribe 2.0: v2 for English, v3 for 25 European languages (auto-detected). Runs on Apple Silicon ANE. Fastest option."
         case .whisperBase:
             return "OpenAI Whisper Base via WhisperKit. Good for English. Smaller and faster than Large v3."
         case .whisperLargeV3:
