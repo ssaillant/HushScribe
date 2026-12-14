@@ -465,6 +465,16 @@ final class TranscriptionEngine {
             }
         }
 
+        // local-meeting-ai: the capture may have been stopped while the lines above were waiting.
+        // Without this check the stream just opened would stay open with nothing to close it.
+        guard isRunning else {
+            micTask?.cancel(); micTask = nil
+            sysTask?.cancel(); sysTask = nil
+            await systemCapture.stop()
+            micCapture.stop()
+            return
+        }
+
         // 5. Start system audio transcription
         if let sysStream = sysStreams?.systemAudio {
             let sysTranscriber = StreamingTranscriber(
@@ -650,6 +660,16 @@ final class TranscriptionEngine {
             diagLog("[ENGINE-RESET] \(msg)")
             lastError = msg
             sysStreams = nil
+        }
+
+        // local-meeting-ai: the capture may have been stopped while the lines above were waiting.
+        // Without this check the stream just opened would stay open with nothing to close it.
+        guard isRunning else {
+            micTask?.cancel(); micTask = nil
+            sysTask?.cancel(); sysTask = nil
+            await systemCapture.stop()
+            micCapture.stop()
+            return
         }
 
         if let sysStream = sysStreams?.systemAudio {

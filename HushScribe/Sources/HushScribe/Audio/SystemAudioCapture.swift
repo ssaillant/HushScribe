@@ -29,6 +29,8 @@ final class SystemAudioCapture: NSObject, @unchecked Sendable, SCStreamDelegate,
 
     /// Start capturing system audio. Pass a bundle ID to filter to a specific app.
     func bufferStream(appBundleID: String? = nil) async throws -> CaptureStreams {
+        // local-meeting-ai: never hold two streams; one left over from before is closed first.
+        if _stream.withLock({ $0 }) != nil { await stop() }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
 
         guard let display = content.displays.first else {
