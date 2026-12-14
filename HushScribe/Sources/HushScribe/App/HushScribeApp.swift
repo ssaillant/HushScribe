@@ -18,6 +18,7 @@ struct HushScribeApp: App {
             print(err ?? "ok", "- starts at login:", MeetingNotesUI.startsAtLogin)
             exit(0)
         }
+        VoicesSelfTest.runIfAsked()
         let s = AppSettings()
         let rs = RecordingState()
         let mm = MeetingMonitor()

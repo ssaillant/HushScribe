@@ -692,7 +692,15 @@ struct ContentView: View {
             await sessionStore.endSession()
             await transcriptLogger.endSession()
 
-            if wasCallCapture || wasFileImport {
+            if wasCallCapture {
+                // local-meeting-ai: voices are told apart from sound kept in memory; names are
+                // given in the Meeting Notes window, so no naming sheet here.
+                transcriptionEngine.assetStatus = "Telling voices apart..."
+                if let labelled = await transcriptionEngine.separateRemoteVoices() {
+                    await transcriptLogger.rewriteWithVoices(labelled)
+                }
+            }
+            if wasFileImport {
                 transcriptionEngine.assetStatus = "Identifying speakers..."
                 let segments: [(speakerId: String, startTime: Float, endTime: Float)]?
                 if wasCallCapture {

@@ -59,6 +59,8 @@ final class TranscriptionEngine {
     private(set) var isSpeechDetected: Bool = false
 
     private let systemCapture = SystemAudioCapture()
+    /// local-meeting-ai: the other side's sound, in memory only, to tell its voices apart at the end.
+    nonisolated let remoteVoices = RemoteVoiceBuffer()
     private let micCapture = MicCapture()
     private let transcriptStore: TranscriptStore
 
@@ -280,6 +282,7 @@ final class TranscriptionEngine {
 
         isRunning = true
         isPaused = false
+        remoteVoices.begin(enabled: UserDefaults.standard.object(forKey: "lmaSeparateRemoteVoices") as? Bool ?? true)
 
         // Load ASR backend and VAD managers based on selected model.
         let asrBackend: any ASRBackend
@@ -469,6 +472,7 @@ final class TranscriptionEngine {
                 vadManager: sysVadManager,
                 speaker: .them,
                 audioSource: .system,
+                voiceBuffer: remoteVoices,
                 onSpeechStart: { [weak self] in
                     Task { @MainActor in self?.isSpeechDetected = true }
                 },
@@ -654,6 +658,7 @@ final class TranscriptionEngine {
                 vadManager: sysVadManager,
                 speaker: .them,
                 audioSource: .system,
+                voiceBuffer: remoteVoices,
                 onSpeechStart: { [weak self] in Task { @MainActor in self?.isSpeechDetected = true } },
                 onPartial: { text in Task { @MainActor in store.volatileThemText = text } },
                 onFinal: { [weak self] text in
@@ -1082,6 +1087,32 @@ final class TranscriptionEngine {
                 }
                 continuation.finish()
             }
+        }
+    }
+
+    /// local-meeting-ai: tells the voices on the other side of the call apart, from the sound
+    /// kept in memory during the call (never on disk). Nil when there is nothing to tell apart.
+    nonisolated func separateRemoteVoices() async -> [VoiceSeparation.Labelled]? {
+        let (audio, pieces) = remoteVoices.take()
+        let seconds = audio.count / RemoteVoiceBuffer.sampleRate
+        guard seconds >= 20, pieces.count >= 2 else {
+            diagLog("[VOICES] skipped: \(seconds)s, \(pieces.count) pieces")
+            return nil
+        }
+        do {
+            let started = Date()
+            let diarizer = OfflineDiarizerManager(config: VoiceSeparation.diarizerConfig())
+            try await diarizer.prepareModels()
+            let result = try await diarizer.process(audio: audio)
+            let segments = result.segments.map {
+                (speakerId: $0.speakerId, startTime: $0.startTimeSeconds, endTime: $0.endTimeSeconds)
+            }
+            let labelled = VoiceSeparation.label(pieces: pieces, segments: segments)
+            diagLog("[VOICES] \(seconds)s of sound, \(segments.count) segments, \(Set(segments.map(\.speakerId)).count) voices, \(Int(Date().timeIntervalSince(started)))s, relabel=\(labelled != nil)")
+            return labelled
+        } catch {
+            diagLog("[VOICES] failed: \(error.localizedDescription)")
+            return nil
         }
     }
 

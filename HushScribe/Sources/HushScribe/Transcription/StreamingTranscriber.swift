@@ -11,6 +11,8 @@ final class StreamingTranscriber: @unchecked Sendable {
     private let onSpeechStart: (@Sendable () -> Void)?
     private let onPartial: @Sendable (String) -> Void
     private let onFinal: @Sendable (String) -> Void
+    /// The other side's sound, kept in memory to tell its voices apart afterwards (system audio only).
+    private let voiceBuffer: RemoteVoiceBuffer?
     private let log = Logger(subsystem: "com.drcursor.hushscribe", category: "StreamingTranscriber")
 
     /// Resampler from source format to 16kHz mono Float32.
@@ -27,6 +29,7 @@ final class StreamingTranscriber: @unchecked Sendable {
         vadManager: VadManager,
         speaker: Speaker,
         audioSource: AudioSource = .microphone,
+        voiceBuffer: RemoteVoiceBuffer? = nil,
         onSpeechStart: (@Sendable () -> Void)? = nil,
         onPartial: @escaping @Sendable (String) -> Void,
         onFinal: @escaping @Sendable (String) -> Void
@@ -38,6 +41,7 @@ final class StreamingTranscriber: @unchecked Sendable {
         self.onSpeechStart = onSpeechStart
         self.onPartial = onPartial
         self.onFinal = onFinal
+        self.voiceBuffer = voiceBuffer
     }
 
     /// Silero VAD expects chunks of 4096 samples (256ms at 16kHz).
@@ -81,6 +85,8 @@ final class StreamingTranscriber: @unchecked Sendable {
         var bufferCount = 0
         var consecutiveErrors = 0
         var totalVADSamples = 0
+        var streamBase: Int?            // where this stream's first sample sits in the voice buffer
+        var segStart = 0                // first sample of speechSamples, counted from the stream's start
 
         outerLoop: for await buffer in stream {
             bufferCount += 1
@@ -96,6 +102,10 @@ final class StreamingTranscriber: @unchecked Sendable {
                 diagLog("[\(speaker.rawValue)] samples: count=\(samples.count) max=\(maxVal)")
             }
 
+            if let voiceBuffer {
+                let at = voiceBuffer.append(samples)
+                if streamBase == nil { streamBase = at }
+            }
             vadBuffer.append(contentsOf: samples)
 
             while vadBuffer.count >= Self.vadChunkSize {
@@ -119,6 +129,7 @@ final class StreamingTranscriber: @unchecked Sendable {
                         switch event.kind {
                         case .speechStart:
                             isSpeaking = true
+                            segStart = totalVADSamples - Self.vadChunkSize - recent.count
                             speechSamples = recent      // keep the onset the detector was late for
                             recent.removeAll(keepingCapacity: true)
                             onSpeechStart?()
@@ -130,7 +141,7 @@ final class StreamingTranscriber: @unchecked Sendable {
                             if speechSamples.count > 8000 {
                                 let segment = speechSamples
                                 speechSamples.removeAll(keepingCapacity: true)
-                                if await !transcribeSegment(segment) {
+                                if await !transcribeSegment(segment, at: (streamBase ?? 0) + segStart) {
                                     consecutiveErrors += 1
                                     if consecutiveErrors > 10 { break outerLoop }
                                 } else {
@@ -155,7 +166,9 @@ final class StreamingTranscriber: @unchecked Sendable {
                             let cut = Self.quietestSplit(speechSamples)
                             let segment = Array(speechSamples[..<cut])
                             speechSamples = Array(speechSamples[cut...])
-                            if await !transcribeSegment(segment) {
+                            let at = (streamBase ?? 0) + segStart
+                            segStart += cut
+                            if await !transcribeSegment(segment, at: at) {
                                 consecutiveErrors += 1
                                 if consecutiveErrors > 10 { break outerLoop }
                             } else {
@@ -172,18 +185,31 @@ final class StreamingTranscriber: @unchecked Sendable {
         }
 
         if speechSamples.count > 8000 {
-            _ = await transcribeSegment(speechSamples)
+            _ = await transcribeSegment(speechSamples, at: (streamBase ?? 0) + segStart)
         }
 
         return consecutiveErrors > 10
     }
 
     /// Returns `true` on success, `false` on ASR error.
-    private func transcribeSegment(_ samples: [Float]) async -> Bool {
+    private func transcribeSegment(_ samples: [Float], at start: Int = 0) async -> Bool {
         do {
-            let text = try await asrBackend.transcribe(samples, source: audioSource, onPartial: onPartial)
+            let keep = voiceBuffer?.isEnabled ?? false
+            let text: String
+            var tokens: [(token: String, start: Double, end: Double)]?
+            if keep {
+                (text, tokens) = try await asrBackend.transcribeTimed(samples, source: audioSource, onPartial: onPartial)
+            } else {
+                text = try await asrBackend.transcribe(samples, source: audioSource, onPartial: onPartial)
+            }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return true }
+            if keep {
+                let offset = Double(start) / Double(RemoteVoiceBuffer.sampleRate)
+                voiceBuffer?.add(.init(
+                    start: start, end: start + samples.count, text: trimmed,
+                    wordTimes: tokens.flatMap { VoiceSeparation.wordTimes(tokens: $0, text: trimmed, offset: offset) }))
+            }
             log.info("[\(self.speaker.rawValue)] transcribed: \(trimmed.prefix(80))")
             onFinal(trimmed)
             return true

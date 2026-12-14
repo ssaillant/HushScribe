@@ -304,6 +304,21 @@ tags:
         }
     }
 
+    /// local-meeting-ai: relabels the "Them" lines with the voices told apart after the call.
+    func rewriteWithVoices(_ labelled: [VoiceSeparation.Labelled]) {
+        guard let filePath = currentFilePath ?? lastSessionFilePath,
+              let content = try? String(contentsOf: filePath, encoding: .utf8) else { return }
+        var (text, speakers) = VoiceSeparation.rewrite(content, with: labelled)
+        guard !speakers.isEmpty else { return }
+        if let range = text.range(of: #"\*\*Speakers:\*\* \d+"#, options: .regularExpression) {
+            text.replaceSubrange(range, with: "**Speakers:** \(speakers.count + 1)")
+        }
+        lastSpeakersDetected = lastSpeakersDetected.subtracting(["Them"]).union(speakers)
+        let tmpPath = filePath.deletingLastPathComponent().appendingPathComponent(".hushscribe_diar_tmp.md")
+        guard (try? text.write(to: tmpPath, atomically: true, encoding: .utf8)) != nil else { return }
+        _ = try? FileManager.default.replaceItemAt(filePath, withItemAt: tmpPath)
+    }
+
     /// Rewrite the transcript file, replacing "Them" labels with diarized speaker IDs.
     /// Segments are (speakerId, startTimeSeconds, endTimeSeconds) from the offline diarizer.
     /// Returns the speaker map (raw diarization ID → friendly label like "Speaker 2").
