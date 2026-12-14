@@ -10,12 +10,15 @@ struct Utterance: Identifiable, Codable, Sendable {
     let text: String
     let speaker: Speaker
     let timestamp: Date
+    /// local-meeting-ai: when the speech itself began and ended (live captures only).
+    var spoken: DateInterval? = nil
 
-    init(text: String, speaker: Speaker, timestamp: Date = .now) {
+    init(text: String, speaker: Speaker, timestamp: Date = .now, spoken: DateInterval? = nil) {
         self.id = UUID()
         self.text = text
         self.speaker = speaker
         self.timestamp = timestamp
+        self.spoken = spoken
     }
 }
 

@@ -771,7 +771,8 @@ struct ContentView: View {
             await transcriptLogger.append(
                 speaker: speakerName,
                 text: last.text,
-                timestamp: last.timestamp
+                timestamp: last.timestamp,
+                spoken: last.spoken
             )
         }
 

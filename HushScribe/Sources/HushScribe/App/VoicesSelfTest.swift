@@ -5,7 +5,8 @@ import Foundation
 // local-meeting-ai: `HushScribe --voices-selftest <audio file>` runs a (synthetic) sound file
 // through the same path as the other side of a call (speech detection, transcription, sound
 // kept in memory, voices told apart, transcript relabelled) and prints the result. It records
-// nothing and writes nothing.
+// nothing and writes nothing. With LMA_REALTIME=1 the file is fed at the speed of live sound, so
+// the exact start and length written for each piece can be compared with the file.
 enum VoicesSelfTest {
     static func runIfAsked() {
         guard let i = CommandLine.arguments.firstIndex(of: "--voices-selftest"), CommandLine.arguments.count > i + 1 else { return }
@@ -21,7 +22,13 @@ enum VoicesSelfTest {
     private final class Lines: @unchecked Sendable {
         private let lock = NSLock()
         private var text = ""
-        func add(_ s: String) { lock.lock(); text += "**Them** (10:00:30)\n\(s)\n\n"; lock.unlock() }
+        var began = Date()
+        func add(_ s: String, _ spoken: DateInterval?) {
+            lock.lock()
+            let exact = spoken.map { String(format: " <!--t %.2f %.2f-->", $0.start.timeIntervalSince(began), $0.duration) } ?? ""
+            text += "**Them** (10:00:30)\(exact)\n\(s)\n\n"
+            lock.unlock()
+        }
         var value: String { lock.lock(); defer { lock.unlock() }; return text }
     }
 
@@ -38,17 +45,27 @@ enum VoicesSelfTest {
         let lines = Lines()
         let transcriber = StreamingTranscriber(
             asrBackend: FluidAudioASRBackend(manager: asr), vadManager: vad, speaker: .them,
-            audioSource: .system, voiceBuffer: buffer, onPartial: { _ in }, onFinal: { lines.add($0) })
+            audioSource: .system, voiceBuffer: buffer, onPartial: { _ in }, onFinal: { text, spoken in lines.add(text, spoken) })
 
-        let stream = AsyncStream<AVAudioPCMBuffer> { cont in
-            while file.framePosition < file.length {
-                guard let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_800),
-                      (try? file.read(into: b, frameCount: 4_800)) != nil, b.frameLength > 0 else { break }
-                cont.yield(b)
-            }
-            cont.finish()
-        }
+        let realtime = ProcessInfo.processInfo.environment["LMA_REALTIME"] == "1"
         let t0 = Date()
+        lines.began = t0
+        let stream = AsyncStream<AVAudioPCMBuffer> { cont in
+            Task.detached {
+                var sent = 0.0
+                while file.framePosition < file.length {
+                    guard let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_800),
+                          (try? file.read(into: b, frameCount: 4_800)) != nil, b.frameLength > 0 else { break }
+                    sent += Double(b.frameLength) / format.sampleRate
+                    if realtime {       // a buffer is delivered when its last sample has been "heard"
+                        let wait = t0.addingTimeInterval(sent).timeIntervalSinceNow
+                        if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9)) }
+                    }
+                    cont.yield(b)
+                }
+                cont.finish()
+            }
+        }
         _ = await transcriber.run(stream: stream)
         let t1 = Date()
 
@@ -66,6 +83,11 @@ enum VoicesSelfTest {
         let seconds = Double(audio.count) / 16_000
         print(String(format: "sound %.0f s | transcribed in %.0f s | voices told apart in %.0f s", seconds, t1.timeIntervalSince(t0), Date().timeIntervalSince(t1)))
         print("pieces \(pieces.count), with word times \(pieces.filter { $0.wordTimes != nil }.count) | segments \(segments.count) | voices \(Set(segments.map(\.speakerId)).count)")
+        for p in pieces {
+            let w = p.wordTimes ?? []
+            print(String(format: "piece %.2f–%.2f s; first word %.2f–%.2f; last words ", Double(p.start) / 16_000, Double(p.end) / 16_000, w.first?.start ?? -1, w.first?.end ?? -1)
+                  + w.suffix(3).map { String(format: "%.2f–%.2f", $0.start, $0.end) }.joined(separator: " "))
+        }
         for s in segments { print(String(format: "  %6.1f – %6.1f  %@", s.startTime, s.endTime, s.speakerId)) }
         guard let labelled = VoiceSeparation.label(pieces: pieces, segments: segments) else {
             print("fewer than two voices: transcript left as it is\n" + lines.value); return

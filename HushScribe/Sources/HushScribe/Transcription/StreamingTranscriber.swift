@@ -10,7 +10,8 @@ final class StreamingTranscriber: @unchecked Sendable {
     private let audioSource: AudioSource
     private let onSpeechStart: (@Sendable () -> Void)?
     private let onPartial: @Sendable (String) -> Void
-    private let onFinal: @Sendable (String) -> Void
+    /// The text of a finished piece and, for live sound, when its speech began and ended.
+    private let onFinal: @Sendable (String, DateInterval?) -> Void
     /// The other side's sound, kept in memory to tell its voices apart afterwards (system audio only).
     private let voiceBuffer: RemoteVoiceBuffer?
     private let log = Logger(subsystem: "com.drcursor.hushscribe", category: "StreamingTranscriber")
@@ -32,7 +33,7 @@ final class StreamingTranscriber: @unchecked Sendable {
         voiceBuffer: RemoteVoiceBuffer? = nil,
         onSpeechStart: (@Sendable () -> Void)? = nil,
         onPartial: @escaping @Sendable (String) -> Void,
-        onFinal: @escaping @Sendable (String) -> Void
+        onFinal: @escaping @Sendable (String, DateInterval?) -> Void
     ) {
         self.asrBackend = asrBackend
         self.vadManager = vadManager
@@ -71,6 +72,32 @@ final class StreamingTranscriber: @unchecked Sendable {
         return best
     }
 
+    /// Where the speech starts and ends inside a piece of sound, in seconds from its first sample.
+    /// Loudness is measured in 20 ms steps; speech is where it rises clearly above the quietest
+    /// steps and is at least a twelfth of the loud ones. A click of one step does not count.
+    /// When the background is too loud to tell, the whole piece is returned.
+    static func speechBounds(_ samples: [Float]) -> (from: Double, to: Double) {
+        let step = 320
+        let whole = (0.0, Double(samples.count) / 16_000)
+        let n = samples.count / step
+        guard n >= 10 else { return whole }
+        var level = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            var e: Float = 0
+            for j in (i * step)..<((i + 1) * step) { e += samples[j] * samples[j] }
+            level[i] = (e / Float(step)).squareRoot()
+        }
+        let sorted = level.sorted()
+        let quiet = sorted[n / 10], loud = sorted[min(n - 1, n * 95 / 100)]
+        let threshold = max(quiet * 3, loud / 12)
+        guard loud > 0, threshold < loud / 2 else { return whole }
+        func isSpeech(_ i: Int) -> Bool {       // this step and at least one of the two around it
+            level[i] > threshold && ((i > 0 && level[i - 1] > threshold) || (i + 1 < n && level[i + 1] > threshold))
+        }
+        guard let first = (0..<n).first(where: isSpeech), let last = (0..<n).last(where: isSpeech), last > first else { return whole }
+        return (Double(first * step) / 16_000, Double((last + 1) * step) / 16_000)
+    }
+
     /// Main loop: reads audio buffers, runs VAD, transcribes speech segments.
     /// - Parameter offsetTracker: optional tracker updated with total 16 kHz samples consumed,
     ///   used during file transcription to compute file-relative utterance timestamps.
@@ -87,6 +114,11 @@ final class StreamingTranscriber: @unchecked Sendable {
         var totalVADSamples = 0
         var streamBase: Int?            // where this stream's first sample sits in the voice buffer
         var segStart = 0                // first sample of speechSamples, counted from the stream's start
+        // local-meeting-ai: the clock time of the stream's first sample, to time each piece exactly.
+        // Sound cannot arrive before it was made, so the earliest "arrival minus sound so far" is the
+        // best estimate; a jump of more than 10 s means sound was lost and the clock is set again.
+        var samplesSeen = 0
+        var clockBase: Double?
 
         outerLoop: for await buffer in stream {
             bufferCount += 1
@@ -106,6 +138,9 @@ final class StreamingTranscriber: @unchecked Sendable {
                 let at = voiceBuffer.append(samples)
                 if streamBase == nil { streamBase = at }
             }
+            samplesSeen += samples.count
+            let seen = Date().timeIntervalSinceReferenceDate - Double(samplesSeen) / 16_000
+            if let base = clockBase, seen >= base, seen - base <= 10 {} else { clockBase = seen }
             vadBuffer.append(contentsOf: samples)
 
             while vadBuffer.count >= Self.vadChunkSize {
@@ -141,7 +176,7 @@ final class StreamingTranscriber: @unchecked Sendable {
                             if speechSamples.count > 8000 {
                                 let segment = speechSamples
                                 speechSamples.removeAll(keepingCapacity: true)
-                                if await !transcribeSegment(segment, at: (streamBase ?? 0) + segStart) {
+                                if await !transcribeSegment(segment, at: (streamBase ?? 0) + segStart, clock: clockBase.map { $0 + Double(segStart) / 16_000 }) {
                                     consecutiveErrors += 1
                                     if consecutiveErrors > 10 { break outerLoop }
                                 } else {
@@ -167,8 +202,9 @@ final class StreamingTranscriber: @unchecked Sendable {
                             let segment = Array(speechSamples[..<cut])
                             speechSamples = Array(speechSamples[cut...])
                             let at = (streamBase ?? 0) + segStart
+                            let clock = clockBase.map { $0 + Double(segStart) / 16_000 }
                             segStart += cut
-                            if await !transcribeSegment(segment, at: at) {
+                            if await !transcribeSegment(segment, at: at, clock: clock) {
                                 consecutiveErrors += 1
                                 if consecutiveErrors > 10 { break outerLoop }
                             } else {
@@ -185,23 +221,20 @@ final class StreamingTranscriber: @unchecked Sendable {
         }
 
         if speechSamples.count > 8000 {
-            _ = await transcribeSegment(speechSamples, at: (streamBase ?? 0) + segStart)
+            _ = await transcribeSegment(speechSamples, at: (streamBase ?? 0) + segStart, clock: clockBase.map { $0 + Double(segStart) / 16_000 })
         }
 
         return consecutiveErrors > 10
     }
 
     /// Returns `true` on success, `false` on ASR error.
-    private func transcribeSegment(_ samples: [Float], at start: Int = 0) async -> Bool {
+    /// `clock`: the clock time (seconds since the reference date) of the first sample, if known.
+    private func transcribeSegment(_ samples: [Float], at start: Int = 0, clock: Double? = nil) async -> Bool {
         do {
             let keep = voiceBuffer?.isEnabled ?? false
             let text: String
             var tokens: [(token: String, start: Double, end: Double)]?
-            if keep {
-                (text, tokens) = try await asrBackend.transcribeTimed(samples, source: audioSource, onPartial: onPartial)
-            } else {
-                text = try await asrBackend.transcribe(samples, source: audioSource, onPartial: onPartial)
-            }
+            (text, tokens) = try await asrBackend.transcribeTimed(samples, source: audioSource, onPartial: onPartial)
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return true }
             if keep {
@@ -211,7 +244,16 @@ final class StreamingTranscriber: @unchecked Sendable {
                     wordTimes: tokens.flatMap { VoiceSeparation.wordTimes(tokens: $0, text: trimmed, offset: offset) }))
             }
             log.info("[\(self.speaker.rawValue)] transcribed: \(trimmed.prefix(80))")
-            onFinal(trimmed)
+            // When the speech itself began and ended. A piece starts half a second before the speech
+            // and ends after the detector's wait for silence, so its edges are trimmed by loudness.
+            // (The recogniser's word times were tried first: in a test with known sound they put the
+            // first word 0.2 s early and the last word's end 0.6 s late.)
+            var spoken: DateInterval?
+            if let clock {
+                let (from, to) = Self.speechBounds(samples)
+                spoken = DateInterval(start: Date(timeIntervalSinceReferenceDate: clock + from), duration: max(0.05, to - from))
+            }
+            onFinal(trimmed, spoken)
             return true
         } catch {
             log.error("ASR error: \(error.localizedDescription)")

@@ -15,7 +15,7 @@ actor TranscriptLogger {
     private var speakersDetected: Set<String> = []
     private var sourceApp: String = "manual"
     private var sessionContext: String = ""
-    private var utteranceBuffer: [(speaker: String, text: String, timestamp: Date)] = []
+    private var utteranceBuffer: [(speaker: String, text: String, timestamp: Date, spoken: DateInterval?)] = []
     private var speakerCounter: Int = 1  // starts at 1, "You" is implicit
 
     // Map from raw speaker identity to display label
@@ -107,10 +107,10 @@ tags:
         fileHandle?.seekToEndOfFile()
     }
 
-    func append(speaker: String, text: String, timestamp: Date) {
+    func append(speaker: String, text: String, timestamp: Date, spoken: DateInterval? = nil) {
         let label = labelForSpeaker(speaker)
         speakersDetected.insert(label)
-        utteranceBuffer.append((speaker: label, text: text, timestamp: timestamp))
+        utteranceBuffer.append((speaker: label, text: text, timestamp: timestamp, spoken: spoken))
         flushBuffer()  // Flush every utterance for crash safety
     }
 
@@ -129,7 +129,14 @@ tags:
 
         var lines = ""
         for entry in utteranceBuffer {
-            lines += "**\(entry.speaker)** (\(timeFmt.string(from: entry.timestamp)))\n"
+            // local-meeting-ai: after the clock time, hidden from readers of the Markdown, the exact
+            // start of the speech (seconds from the start of the capture) and its length in seconds.
+            var exact = ""
+            if let spoken = entry.spoken, let began = sessionStartTime {
+                exact = String(format: " <!--t %.2f %.2f-->", locale: Locale(identifier: "en_US_POSIX"),
+                               max(0, spoken.start.timeIntervalSince(began)), spoken.duration)
+            }
+            lines += "**\(entry.speaker)** (\(timeFmt.string(from: entry.timestamp)))\(exact)\n"
             lines += "\(entry.text)\n\n"
         }
 

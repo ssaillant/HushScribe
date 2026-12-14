@@ -73,6 +73,10 @@ enum VoiceSeparation {
         /// How long before the end of the whole piece this part ended, so that each part of a
         /// split piece gets its own time in the transcript.
         var secondsEarlier: Double = 0
+        /// For a part of a split piece: how long after the piece's first word it began, and how
+        /// long it lasted (0: not known, or the piece was not split).
+        var offset: Double = 0
+        var length: Double = 0
     }
 
     struct Labelled: Sendable {
@@ -219,7 +223,9 @@ enum VoiceSeparation {
         let end = times[times.count - 1].end
         return runs.map {
             Part(speaker: $0.speaker, text: words[$0.from..<$0.to].joined(separator: " "),
-                 secondsEarlier: max(0, end - times[$0.to - 1].end))
+                 secondsEarlier: max(0, end - times[$0.to - 1].end),
+                 offset: max(0, times[$0.from].start - times[0].start),
+                 length: runs.count > 1 ? max(0.05, times[$0.to - 1].end - times[$0.from].start) : 0)
         }
     }
 
@@ -240,7 +246,7 @@ enum VoiceSeparation {
 
     /// The transcript with its "Them" lines relabelled. Lines are matched to pieces in order, by their text.
     static func rewrite(_ content: String, with labelled: [Labelled]) -> (content: String, speakers: Set<String>) {
-        guard let regex = try? NSRegularExpression(pattern: #"\*\*Them\*\* \((\d{2}:\d{2}:\d{2})\)\n([^\n]*)\n"#) else {
+        guard let regex = try? NSRegularExpression(pattern: #"\*\*Them\*\* \((\d{2}:\d{2}:\d{2})\)(?: <!--t ([0-9.]+) ([0-9.]+)-->)?\n([^\n]*)\n"#) else {
             return (content, [])
         }
         let ns = content as NSString
@@ -250,13 +256,22 @@ enum VoiceSeparation {
         var speakers: Set<String> = []
         for m in regex.matches(in: content, range: NSRange(location: 0, length: ns.length)) {
             let time = ns.substring(with: m.range(at: 1))
-            let text = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)
+            let text = ns.substring(with: m.range(at: 4)).trimmingCharacters(in: .whitespaces)
+            // The exact start and length of the speech, where the line carries them.
+            let began = m.range(at: 2).location == NSNotFound ? nil : Double(ns.substring(with: m.range(at: 2)))
+            let lasted = m.range(at: 3).location == NSNotFound ? nil : Double(ns.substring(with: m.range(at: 3)))
             guard let j = (next..<min(next + 8, labelled.count)).first(where: { labelled[$0].text == text }) else { continue }
             next = j + 1
             out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
             out += labelled[j].parts.map { part -> String in
                 if let s = part.speaker { speakers.insert(s) }
-                return "**\(part.speaker ?? "Them")** (\(earlier(time, by: part.secondsEarlier)))\n\(part.text)\n"
+                var exact = ""
+                if let began, let lasted {
+                    let split = part.length > 0
+                    exact = String(format: " <!--t %.2f %.2f-->", locale: Locale(identifier: "en_US_POSIX"),
+                                   split ? began + part.offset : began, split ? part.length : lasted)
+                }
+                return "**\(part.speaker ?? "Them")** (\(earlier(time, by: part.secondsEarlier)))\(exact)\n\(part.text)\n"
             }.joined(separator: "\n")
             cursor = m.range.location + m.range.length
         }
